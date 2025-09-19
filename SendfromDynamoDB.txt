@@ -1,0 +1,58 @@
+import boto3
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo  # Requires Python 3.9+
+
+# Initialize AWS clients
+dynamodb = boto3.resource('dynamodb')
+sns = boto3.client('sns')
+
+# Define your DynamoDB table and SNS topic
+table = dynamodb.Table('SyncedFiles')
+SNS_TOPIC_ARN = 'arn:aws:sns:ap-southeast-3:741448916365:DataSync-Transfer-Logs'
+
+def lambda_handler(event, context):
+    jakarta_tz = ZoneInfo("Asia/Jakarta")
+    
+    # Get start of 7 days ago and now, both in Jakarta timezone
+    end_time = datetime.now(jakarta_tz)
+    start_time = end_time - timedelta(days=7)
+
+    start_timestamp = int(start_time.timestamp())
+
+    # Scan DynamoDB for items synced in the last 7 days
+    response = table.scan(
+        FilterExpression="#ts >= :start_ts",
+        ExpressionAttributeNames={"#ts": "timestamp"},
+        ExpressionAttributeValues={":start_ts": start_timestamp}
+    )
+    items = response.get('Items', [])
+
+    if not items:
+        print("No files synced in the past week.")
+        return
+
+    # Sort items by timestamp ascending
+    items = sorted(items, key=lambda x: x['timestamp'])
+
+    # Format dates for the subject
+    start_str = start_time.strftime("%-d %B %Y")  # Use %#d on Windows
+    end_str = end_time.strftime("%-d %B %Y")
+    
+    # Compile the email body in Bahasa
+    file_list = '\n'.join([
+        f"- {item['file']} (Synced on {datetime.fromtimestamp(item['timestamp'], jakarta_tz).strftime('%Y-%m-%d %H:%M:%S')})"
+        for item in items
+    ])
+    body = f"Berikut Hasil Report Backup File Dump Cloud SD7 Mingguan:\n\n{file_list}"
+
+    # Publish to SNS
+    sns.publish(
+        TopicArn=SNS_TOPIC_ARN,
+        Subject=f'Report Backup File Dump Cloud SD7 Tanggal: {start_str} - {end_str}',
+        Message=body
+    )
+
+    return {
+        'statusCode': 200,
+        'body': f"Weekly email sent with {len(items)} files."
+    }
